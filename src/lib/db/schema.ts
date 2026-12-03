@@ -8,6 +8,7 @@
  *                   когда сборщик собрал заказ
  *   stock_batches — склад: поступления товара партиями (страница /sales)
  *   offsite_sales — продажи вне сайта (вносит продавец на странице /sales): идут в выручку и уменьшают наличие
+ *   ozon_points   — справочник пунктов выдачи Ozon (обновляется раз в сутки, src/lib/delivery/ozon.ts)
  *   settings      — служебные отметки (например, когда перенесены старые заказы)
  */
 import { dbConfigured, sqlExec } from "./pg";
@@ -74,6 +75,21 @@ create table if not exists offsite_sales (
   note text not null default '',
   created_at timestamptz not null default now()
 );
+create table if not exists ozon_points (
+  id text primary key,
+  name text not null default '',
+  address text not null default '',
+  city text not null default '',
+  country text not null default '',
+  lat double precision,
+  lon double precision,
+  type text not null default '',
+  method_id text not null default '',
+  storage_days integer,
+  max_weight_g integer,
+  updated_at timestamptz not null default now()
+);
+create index if not exists ozon_points_city_idx on ozon_points (country, city);
 create table if not exists settings (
   key text primary key,
   value text not null,

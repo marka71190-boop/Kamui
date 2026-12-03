@@ -40,9 +40,12 @@ const dayMonth = (d: Date) =>
 /** Адрес пункта выдачи из «Доставки»: «СДЭК ПВЗ KRD12 · Краснодар, ул. Красная, 1 · 455 ₽» → «Краснодар, ул. Красная, 1» */
 export function pickupFrom(delivery: string): string {
   const parts = String(delivery || "").split(" · ");
-  if (!/^СДЭК ПВЗ/.test(parts[0] ?? "") || !parts[1]) return "";
+  if (!/^(СДЭК|Ozon) ПВЗ/.test(parts[0] ?? "") || !parts[1]) return "";
   return /₽|\$|трек|дн\.|⚠/.test(parts[1]) ? "" : parts[1];
 }
+
+/** Служба доставки заказа — по тексту «Доставки» */
+export const carrierOf = (delivery: string): "Ozon" | "СДЭК" => (/^Ozon/.test(String(delivery || "")) ? "Ozon" : "СДЭК");
 
 export function itemsLine(o: MailOrder): string {
   const qty = Math.max(1, o.quantity || 1);
@@ -101,9 +104,9 @@ export function paidMail(o: MailOrder): Mail {
       `Спасибо за заказ! Оплата заказа ${o.id} получена.`,
       itemsLine(o),
       o.total ? `Сумма: ${rub(o.total)}` : "",
-      pickup ? `Пункт выдачи СДЭК: ${pickup}` : "",
+      pickup ? `Пункт выдачи ${carrierOf(o.delivery)}: ${pickup}` : "",
       "",
-      `Мы передадим посылку в СДЭК в течение ${SHOP.dispatchTime} и пришлём трек-номер отдельным письмом.`,
+      `Мы передадим посылку в ${carrierOf(o.delivery)} в течение ${SHOP.dispatchTime} и пришлём номер отправления отдельным письмом.`,
       "Кассовый чек приходит на эту почту от платёжного сервиса.",
       `Статус заказа в любой момент: ${SITE.url}/order?id=${o.id}`,
       "",
@@ -118,10 +121,10 @@ export function paidMail(o: MailOrder): Mail {
         '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #ececee;border-bottom:1px solid #ececee;margin:0 0 16px">' +
         row("Заказ", itemsLine(o)) +
         row("Сумма", o.total ? rub(o.total) : "") +
-        row("Пункт выдачи", pickup ? `СДЭК, ${pickup}` : "") +
+        row("Пункт выдачи", pickup ? `${carrierOf(o.delivery)}, ${pickup}` : "") +
         "</table>" +
         p(
-          `Мы передадим посылку в СДЭК в течение <span style="white-space:nowrap">${esc(SHOP.dispatchTime)}</span> и пришлём трек-номер отдельным письмом.`,
+          `Мы передадим посылку в ${carrierOf(o.delivery)} в течение <span style="white-space:nowrap">${esc(SHOP.dispatchTime)}</span> и пришлём номер отправления отдельным письмом.`,
           "margin:0 0 10px;font-size:15px",
         ) +
         p("Кассовый чек приходит на эту почту от платёжного сервиса.", muted) +
@@ -355,6 +358,44 @@ export function usageMail(o: MailOrder): Mail {
         p(esc(note), "margin:0 0 16px;font-size:14px;color:#555") +
         p("Если появятся вопросы — просто ответьте на это письмо.", "margin:0 0 14px;font-size:14px;color:#555") +
         p("С уважением,<br>Abramov Shop", "margin:0;font-size:15px"),
+    ),
+  };
+}
+
+/** Отправление Ozon создано — номер отправления и где смотреть статус */
+export function ozonMail(o: MailOrder, numbers: string[]): Mail {
+  const pickup = pickupFrom(o.delivery);
+  const track = numbers.join(", ");
+  const statusUrl = `${SITE.url}/order?id=${o.id}`;
+  const note =
+    "Мы сдадим посылку в Ozon в ближайшие дни. Где сейчас посылка и когда её можно забрать — на странице «Где мой заказ» по номеру заказа или телефону.";
+  return {
+    subject: `Заказ ${o.id} отправляется через Ozon: ${track}`,
+    text: join([
+      greeting(o),
+      "",
+      `Ваш заказ ${o.id} оформлен к отправке через Ozon.`,
+      itemsLine(o),
+      pickup ? `Пункт выдачи Ozon: ${pickup}` : "",
+      "",
+      `Номер отправления Ozon: ${track}`,
+      `Статус заказа: ${statusUrl}`,
+      "",
+      note,
+      "",
+      "Если есть вопросы по заказу — просто ответьте на это письмо.",
+      "",
+      footerText(),
+    ]),
+    html: frame(
+      p(esc(greeting(o))) +
+        p(`Ваш заказ <b>${esc(o.id)}</b> оформлен к отправке через Ozon.`) +
+        p(esc(itemsLine(o)), "margin:0 0 6px;color:#555;font-size:14px") +
+        (pickup ? p(`Пункт выдачи Ozon: ${esc(pickup)}`, "margin:0 0 6px;color:#555;font-size:14px") : "") +
+        trackBox(track).replace("Трек-номер СДЭК", "Номер отправления Ozon") +
+        button(statusUrl, "Где мой заказ") +
+        p(esc(note), "margin:20px 0 10px;font-size:14px;color:#555") +
+        p("Если есть вопросы по заказу — просто ответьте на это письмо.", "margin:0;font-size:14px;color:#555"),
     ),
   };
 }

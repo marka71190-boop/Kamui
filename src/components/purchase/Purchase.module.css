@@ -1269,3 +1269,52 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ---------- служба доставки: СДЭК или Ozon ---------- */
+
+.carriers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.carrier {
+  position: relative;
+  display: grid;
+  gap: 4px;
+  padding: 14px 16px;
+  border: 1px solid var(--c-line-2);
+  cursor: pointer;
+  transition: border-color 0.2s;
+}
+
+.carrier b {
+  color: var(--c-text);
+  font-family: var(--font-display);
+  font-size: 24px;
+  font-weight: 400;
+  letter-spacing: 0.05em;
+  line-height: 1;
+}
+
+.carrier span {
+  color: var(--c-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.carrier[data-active] {
+  border-color: var(--c-gold);
+  background: rgba(220, 191, 131, 0.06);
+}
+
+.carrier:has(input:focus-visible) {
+  outline: 2px solid var(--c-gold);
+  outline-offset: 2px;
+}
+
+@media (max-width: 420px) {
+  .carriers {
+    grid-template-columns: 1fr;
+  }
+}

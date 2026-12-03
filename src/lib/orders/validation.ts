@@ -44,7 +44,9 @@ export interface OrderInput {
   consent: boolean;
   /** Согласие получать на почту письма о заказе: подтверждение оплаты и трек-номер (необязательно, рекламы нет) */
   newsletter: boolean;
-  /** СДЭК: код города и код пункта выдачи (когда включён выбор ПВЗ) */
+  /** Служба доставки по России: СДЭК или пункты выдачи Ozon */
+  carrier: "cdek" | "ozon";
+  /** СДЭК: код города и код пункта выдачи (когда включён выбор ПВЗ). Ozon: только пункт (его номер в Ozon) */
   cityCode: number;
   pickupPoint: string;
   /** Токен тестовой оплаты (из секретной ссылки ?paytest=) */
@@ -53,7 +55,7 @@ export interface OrderInput {
   trap: string;
 }
 
-export type OrderField = Exclude<keyof OrderInput, "lang" | "region" | "trap" | "cityCode" | "payTest" | "product" | "tips" | "tipKinds">;
+export type OrderField = Exclude<keyof OrderInput, "lang" | "region" | "trap" | "cityCode" | "payTest" | "product" | "tips" | "tipKinds" | "carrier">;
 export type FieldErrors = Partial<Record<OrderField, string>>;
 
 export const LIMITS = {
@@ -108,6 +110,7 @@ export function normalizeOrderInput(raw: unknown): OrderInput {
     address: clean(r.address, LIMITS.address),
     consent: r.consent === true,
     newsletter: r.newsletter === true,
+    carrier: r.carrier === "ozon" && region === "ru" && deliveryCountry === "RU" ? "ozon" : "cdek",
     cityCode: Number.isInteger(cityCode) && cityCode > 0 ? cityCode : 0,
     pickupPoint: clean(r.pickupPoint, 32).replace(/[^\p{L}\d_-]/gu, ""),
     payTest: clean(r.payTest, 64),
@@ -252,6 +255,7 @@ const MESSAGES = {
     city: "Укажите город",
     cityPick: "Выберите город из списка",
     pickupPoint: "Выберите пункт выдачи СДЭК",
+    pickupPointOzon: "Выберите пункт выдачи Ozon",
     country: "Укажите страну",
     deliveryCountry: "В эту страну сейчас не доставляем — выберите «Другая страна»",
     postalEmpty: "Укажите индекс",
@@ -281,6 +285,7 @@ const MESSAGES = {
     city: "Enter your city",
     cityPick: "Choose a city from the list",
     pickupPoint: "Choose a pickup point",
+    pickupPointOzon: "Choose an Ozon pickup point",
     country: "Enter your country",
     deliveryCountry: "We do not deliver to this country right now",
     postalEmpty: "Enter your postal code",
@@ -336,7 +341,11 @@ export function validateOrderInput(
 
   if (input.city.length < 2) e.city = m.city;
 
-  if (input.region === "ru" && opts.requirePickupPoint) {
+  if (input.region === "ru" && input.carrier === "ozon") {
+    // Ozon: город выбирается из справочника пунктов, кода города нет — нужен сам пункт
+    if (!input.city) e.city = m.cityPick;
+    else if (!/^\d{1,20}$/.test(input.pickupPoint)) e.pickupPoint = m.pickupPointOzon;
+  } else if (input.region === "ru" && opts.requirePickupPoint) {
     if (!input.cityCode) e.city = m.cityPick;
     else if (!input.pickupPoint) e.pickupPoint = m.pickupPoint;
   }

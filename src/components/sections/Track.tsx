@@ -3,7 +3,7 @@ import { SELLER, telegramUrl } from "@/config/site";
 import type { Lang } from "@/i18n/lang";
 import styles from "./Track.module.css";
 
-/** «Где мой заказ» на главной: статус и трек-номер СДЭК по номеру заказа или телефону */
+/** «Где мой заказ» на главной: статус и номер отправления по номеру заказа или телефону */
 export function Track({ lang = "ru" }: { lang?: Lang }) {
   const en = lang === "en";
   return (
@@ -19,7 +19,7 @@ export function Track({ lang = "ru" }: { lang?: Lang }) {
           <p className={styles.lead} data-reveal>
             {en
               ? "Order status and the CDEK tracking number — by order number or phone."
-              : "Статус заказа и трек-номер СДЭК — по номеру заказа или телефону."}
+              : "Статус заказа и номер отправления — по номеру заказа или телефону."}
           </p>
         </div>
         <div data-reveal>

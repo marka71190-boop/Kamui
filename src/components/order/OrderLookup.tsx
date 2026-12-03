@@ -20,12 +20,12 @@ const TX = {
       unavailable: "Не удалось получить статус. Попробуйте чуть позже.",
     } as Record<string, string>,
     found: (n: number) => (n === 1 ? "Найден 1 заказ" : `Найдено заказов: ${n} (новые сверху)`),
-    steps: ["Оформлен", "Оплачен", "Собран", "Передан в СДЭК", "В пункте выдачи", "Получен"],
+    steps: ["Оформлен", "Оплачен", "Собран", "Передан в доставку", "В пункте выдачи", "Получен"],
     hints: [
       "Заказ оформлен и ждёт оплаты. Если вы уже оплатили, статус обновится в течение нескольких минут.",
-      "Оплата получена. Собираем заказ и передадим его в СДЭК.",
-      "Заказ собран и ждёт передачи в СДЭК.",
-      "Посылка в пути. Когда она придёт в пункт выдачи, СДЭК пришлёт уведомление.",
+      "Оплата получена. Собираем заказ и передадим его в службу доставки.",
+      "Заказ собран и ждёт передачи в службу доставки.",
+      "Посылка в пути. Когда она придёт в пункт выдачи, служба доставки пришлёт уведомление.",
       "Посылка ждёт вас в пункте выдачи. Возьмите с собой паспорт.",
       "Заказ получен. Спасибо за покупку!",
     ],
@@ -38,6 +38,8 @@ const TX = {
     total: "Сумма",
     delivery: "Доставка",
     tracking: "Трек-номер СДЭК",
+    trackingOzon: "Номер отправления Ozon",
+    ozon: "Статус в Ozon",
     track: "Отследить на сайте СДЭК",
     cdek: "Статус в СДЭК",
     keep: "Бесплатное хранение до",
@@ -60,7 +62,7 @@ const TX = {
       unavailable: "Could not get the status. Please try again later.",
     } as Record<string, string>,
     found: (n: number) => (n === 1 ? "1 order found" : `${n} orders found (newest first)`),
-    steps: ["Placed", "Paid", "Packed", "Handed to CDEK", "At pickup point", "Received"],
+    steps: ["Placed", "Paid", "Packed", "Shipped", "At pickup point", "Received"],
     hints: [
       "The order is placed and awaits payment. If you have already paid, the status will update within a few minutes.",
       "Payment received. We are packing your order and will hand it to CDEK.",
@@ -78,6 +80,8 @@ const TX = {
     total: "Total",
     delivery: "Delivery",
     tracking: "CDEK tracking number",
+    trackingOzon: "Ozon shipment number",
+    ozon: "Ozon status",
     track: "Track on cdek.ru",
     cdek: "CDEK status",
     keep: "Free storage until",
@@ -212,18 +216,20 @@ export function OrderLookup({
               )}
               {order.tracking && order.step >= 1 && !order.canceled && (
                 <div>
-                  <dt>{tx.tracking}</dt>
+                  <dt>{order.carrier === "ozon" ? tx.trackingOzon : tx.tracking}</dt>
                   <dd>
                     <b>{order.tracking}</b>{" "}
-                    <a href={`https://www.cdek.ru/ru/tracking/?order_id=${encodeURIComponent(order.tracking)}`} target="_blank" rel="noopener noreferrer">
-                      {tx.track}
-                    </a>
+                    {order.carrier !== "ozon" && (
+                      <a href={`https://www.cdek.ru/ru/tracking/?order_id=${encodeURIComponent(order.tracking)}`} target="_blank" rel="noopener noreferrer">
+                        {tx.track}
+                      </a>
+                    )}
                   </dd>
                 </div>
               )}
               {order.cdekStatus && (
                 <div>
-                  <dt>{tx.cdek}</dt>
+                  <dt>{order.carrier === "ozon" ? tx.ozon : tx.cdek}</dt>
                   <dd>{order.cdekStatus}</dd>
                 </div>
               )}

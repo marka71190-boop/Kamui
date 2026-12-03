@@ -7,7 +7,7 @@ import { updateOrder } from "@/lib/orders/store";
 import { logOrderEvent } from "@/lib/orders/stores/postgres";
 import { dbEnabled } from "@/lib/db/schema";
 import { mailFrom, mailRoutes, sendMail } from "./transport";
-import { intlAckMail, intlPayMail, paidMail, storageMail, trackMail, usageMail, type Mail, type MailOrder } from "./templates";
+import { intlAckMail, intlPayMail, ozonMail, paidMail, storageMail, trackMail, usageMail, type Mail, type MailOrder } from "./templates";
 
 export type { MailOrder } from "./templates";
 
@@ -53,6 +53,13 @@ export const notifyPaid = (o: MailOrder) => deliver(o, paidMail(o), `${o.id}:pai
 export async function notifyTrack(o: MailOrder, track: string): Promise<boolean> {
   const sentNow = await deliver(o, trackMail(o, track), `${o.id}:track:${track}`, `трек ${track}`);
   // Следом — отдельное письмо «как пользоваться мелом» (один раз на заказ). Ошибка здесь не должна ломать отправку трека.
+  if (sentNow) await deliver(o, usageMail(o), `${o.id}:usage`, "как пользоваться").catch(() => false);
+  return sentNow;
+}
+
+/** Отправление Ozon создано — номер отправления (и следом «как пользоваться мелом») */
+export async function notifyOzon(o: MailOrder, numbers: string[]): Promise<boolean> {
+  const sentNow = await deliver(o, ozonMail(o, numbers), `${o.id}:ozon:${numbers.join(",")}`, `трек Ozon ${numbers.join(", ")}`);
   if (sentNow) await deliver(o, usageMail(o), `${o.id}:usage`, "как пользоваться").catch(() => false);
   return sentNow;
 }

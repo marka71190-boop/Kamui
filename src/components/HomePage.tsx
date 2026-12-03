@@ -59,6 +59,7 @@ export function HomePage({
           kitPrice={formatMoney(market.kitPrice, market.currency)}
           wholesalePrice={formatMoney(market.wholesalePrice, market.currency)}
           abroadWholesale={abroad ? formatMoney(abroad.wholesaleUsd, "USD") : undefined}
+          ozon={features.ozon}
         />
         <Track lang={lang} />
       </main>

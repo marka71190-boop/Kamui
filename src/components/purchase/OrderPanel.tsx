@@ -52,7 +52,7 @@ import styles from "./Purchase.module.css";
 
 type Stage = "intro" | "form" | "success" | "payment";
 
-type Fields = Omit<OrderInput, "quantity" | "region" | "deliveryCountry" | "payTest" | "lang" | "product" | "tip" | "tips" | "tipKinds">;
+type Fields = Omit<OrderInput, "quantity" | "region" | "deliveryCountry" | "payTest" | "lang" | "product" | "tip" | "tips" | "tipKinds" | "carrier">;
 
 /** Куда доставляем: страна СДЭК (RU, BY, KZ, AM, KG) или «Другая страна» — заявка менеджеру */
 type Destination = CdekCountryCode | "OTHER";
@@ -127,6 +127,7 @@ interface Draft {
   /** Докупленные наклейки по видам (в первой версии — число, это были PM) */
   tips?: TipsMap | number;
   destination: string;
+  carrier?: string;
   open: boolean;
   fields: Partial<Record<keyof Fields, unknown>>;
 }
@@ -205,6 +206,8 @@ export function OrderPanel({
   /** Список видов раскрыт (по умолчанию — свёрнут, если ничего не выбрано) */
   const [tipsOpen, setTipsOpen] = useState(false);
   const [destination, setDestination] = useState<Destination>(lang === "en" ? "OTHER" : "RU");
+  /** Служба доставки по России: СДЭК или пункты выдачи Ozon (если Ozon подключён) */
+  const [carrierPick, setCarrierPick] = useState<"cdek" | "ozon">(checkout.cdek ? "cdek" : "ozon");
   const region: OrderInput["region"] = destination === "OTHER" ? "intl" : "ru";
   const deliveryCountry: CdekCountryCode = destination === "OTHER" ? "RU" : destination;
   /** Страны доставки СДЭК, включённые на сайте */
@@ -267,6 +270,7 @@ export function OrderPanel({
       if (d.product === "chalk" || d.product === "kit") setProduct(d.product);
       if (isKitTip(d.tip)) setTip(d.tip);
       if (Number.isInteger(d.quantity) && d.quantity >= 1) setQuantity(Math.min(d.quantity, PRODUCT.maxPerOrder));
+      if (d.carrier === "ozon" || d.carrier === "cdek") setCarrierPick(d.carrier);
       const restoredTips = normalizeTips(d.tips);
       setTipKinds(restoredTips);
       if (tipsCount(restoredTips)) setTipsOpen(true);
@@ -291,8 +295,8 @@ export function OrderPanel({
   useEffect(() => {
     if (!draftLoaded || (stage !== "intro" && stage !== "form")) return;
     const { consent: _c, newsletter: _n, trap: _t, ...rest } = fields;
-    writeDraft({ product, tip, quantity, tips: tipKinds, destination, open: stage === "form", fields: rest });
-  }, [draftLoaded, fields, product, tip, quantity, tipKinds, destination, stage]);
+    writeDraft({ product, tip, quantity, tips: tipKinds, destination, carrier: carrierPick, open: stage === "form", fields: rest });
+  }, [draftLoaded, fields, product, tip, quantity, tipKinds, destination, carrierPick, stage]);
 
   /** Заказ оформлен или оплачен — форма начинается с чистого листа */
   const forgetDraft = () => {
@@ -316,7 +320,12 @@ export function OrderPanel({
       .catch(() => {});
     return () => ctrl.abort();
   }, [paymentsOn]);
-  const useCdek = checkout.cdek && region === "ru";
+  /** Ozon — только по России; без СДЭК Ozon остаётся единственным вариантом */
+  const ozonHere = checkout.ozon && region === "ru" && deliveryCountry === "RU";
+  const carrier: "cdek" | "ozon" = ozonHere && (carrierPick === "ozon" || !checkout.cdek) ? "ozon" : "cdek";
+  /** Доставка до пункта выдачи с выбором пункта в форме (СДЭК или Ozon) */
+  const useCdek = region === "ru" && (carrier === "ozon" || checkout.cdek);
+  const carrierLabel = carrier === "ozon" ? "Ozon" : "СДЭК";
   /** Заказы с доставкой СДЭК за пределы России оплачиваются через Robokassa (карты зарубежных банков) */
   const viaRobokassa = region === "ru" && deliveryCountry !== "RU" && checkout.robokassa;
   const payOnline = viaRobokassa || (paymentsOn && region === "ru");
@@ -328,7 +337,7 @@ export function OrderPanel({
   });
 
   const input = (): OrderInput =>
-    normalizeOrderInput({ ...fields, quantity, product, tip, tipKinds, ...where(destination), payTest, lang });
+    normalizeOrderInput({ ...fields, quantity, product, tip, tipKinds, carrier, ...where(destination), payTest, lang });
 
   const revalidate = (
     next: Partial<Fields> = {},
@@ -340,7 +349,7 @@ export function OrderPanel({
     const w = where(nextDest);
     setErrors(
       validateOrderInput(
-        normalizeOrderInput({ ...fields, ...next, ...w, ...nextGoods, quantity: nextQty, lang }),
+        normalizeOrderInput({ ...fields, ...next, ...w, ...nextGoods, quantity: nextQty, lang, carrier }),
         rules(w.region),
       ),
     );
@@ -398,6 +407,16 @@ export function OrderPanel({
   const changeQuantity = (q: number) => {
     setQuantity(q);
     revalidate({}, destination, q);
+  };
+
+  /** СДЭК ↔ Ozon: город и пункт у служб разные — выбираются заново */
+  const changeCarrier = (c: "cdek" | "ozon") => {
+    if (c === carrier) return;
+    const patch: Partial<Fields> = { city: "", cityCode: 0, pickupPoint: "" };
+    setCarrierPick(c);
+    setQuote({ state: "idle" });
+    setFields((f) => ({ ...f, ...patch }));
+    revalidate(patch);
   };
 
   const changeDestination = (e: ChangeEvent<HTMLSelectElement>) => {
@@ -812,7 +831,9 @@ export function OrderPanel({
                       : !checkout.cdek
                         ? undefined
                         : destination === "RU"
-                          ? tx.destinationHintRu
+                          ? ozonHere
+                            ? "СДЭК или Ozon до пункта выдачи, оплата онлайн"
+                            : tx.destinationHintRu
                           : checkout.robokassa
                             ? tx.destinationHintRobokassa
                             : tx.destinationHintCdek
@@ -843,7 +864,7 @@ export function OrderPanel({
               <Field
                 id="name"
                 label={region === "intl" ? tx.nameLatin : tx.name}
-                hint={region === "intl" ? tx.nameLatinHint : tx.nameHint}
+                hint={region === "intl" ? tx.nameLatinHint : carrier === "ozon" ? "Как в паспорте" : tx.nameHint}
                 error={err("name")}
                 required
                 wide
@@ -970,10 +991,31 @@ export function OrderPanel({
                 </Field>
               )}
 
+              {ozonHere && checkout.cdek && (
+                <div className={`${styles.carriers} ${styles.wide}`} role="radiogroup" aria-label="Служба доставки">
+                  {(["cdek", "ozon"] as const).map((c) => (
+                    <label key={c} className={styles.carrier} data-active={carrier === c || undefined}>
+                      <input
+                        type="radio"
+                        name="carrier"
+                        value={c}
+                        checked={carrier === c}
+                        onChange={() => changeCarrier(c)}
+                        className={styles.productRadio}
+                      />
+                      <b>{c === "ozon" ? "Ozon" : "СДЭК"}</b>
+                      <span>{c === "ozon" ? "пункты выдачи и постаматы Ozon" : "пункты выдачи СДЭК"}</span>
+                    </label>
+                  ))}
+                </div>
+              )}
+
               {useCdek ? (
                 <CdekPicker
-                  key={deliveryCountry}
+                  key={`${deliveryCountry}-${carrier}`}
                   country={deliveryCountry}
+                  carrier={carrier}
+                  phone={fields.phone}
                   value={{ city: fields.city, cityCode: fields.cityCode, pickupPoint: fields.pickupPoint }}
                   quantity={quantity}
                   product={product}
@@ -1102,7 +1144,7 @@ export function OrderPanel({
                 {(useCdek || payOnline) && (
                 <p className={styles.breakdownRow}>
                   <span>
-                    {tx.delivery}
+                    {carrier === "ozon" ? "Доставка Ozon" : tx.delivery}
                     {useCdek && quote.state === "ready" && periodText(quote.quote) ? ` · ${periodText(quote.quote)}` : ""}
                   </span>
                   <b>
@@ -1172,8 +1214,8 @@ export function OrderPanel({
               <p className={styles.note}>
                 {region === "ru"
                   ? useCdek
-                    ? "Оплата — после подтверждения заявки менеджером. Доставка СДЭК до выбранного пункта выдачи."
-                    : "Оплата и доставка — после подтверждения заявки менеджером. Доставляем по России через СДЭК."
+                    ? `Оплата — после подтверждения заявки менеджером. Доставка ${carrierLabel} до выбранного пункта выдачи.`
+                    : `Оплата и доставка — после подтверждения заявки менеджером. Доставляем по России через ${carrierLabel}.`
                   : tx.noteIntl}
               </p>
             )}

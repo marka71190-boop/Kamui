@@ -166,7 +166,7 @@ function receiptFor(order: Order): string {
   }
   if (order.deliveryCost > 0) {
     items.push({
-      name: "Доставка СДЭК до пункта выдачи",
+      name: order.delivery.provider === "ozon" ? "Доставка Ozon до пункта выдачи" : "Доставка СДЭК до пункта выдачи",
       quantity: 1,
       sum: Number(money(order.deliveryCost)),
       payment_method: "full_payment",

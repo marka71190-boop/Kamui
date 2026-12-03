@@ -73,6 +73,8 @@ export const postgresStore: OrderStore = {
         const t = patch.delivery.cdek?.trackingNumber;
         if (/⚠/.test(patch.delivery.label)) events.push(["ship_error", patch.delivery.label.replace(/^.*?⚠\s*/, "")]);
         else if (t && t !== row.data.delivery?.cdek?.trackingNumber) events.push(["ship", `Накладная СДЭК № ${t}`]);
+        const oz = patch.delivery.ozon?.postingNumbers?.join(", ");
+        if (oz && oz !== row.data.delivery?.ozon?.postingNumbers?.join(", ")) events.push(["ship", `Отправление Ozon № ${oz}`]);
       }
       if (patch.payment) {
         data.payment = patch.payment;
@@ -97,7 +99,7 @@ export const postgresStore: OrderStore = {
           patch.payment?.paymentId ?? null,
           invoiceOf(patch.payment?.paymentId),
           patch.payment?.status === "succeeded" || patch.status === "paid",
-          patch.delivery?.cdek?.trackingNumber ?? null,
+          patch.delivery?.cdek?.trackingNumber ?? patch.delivery?.ozon?.postingNumbers?.[0] ?? null,
         ],
       );
       for (const [kind, text] of events) {

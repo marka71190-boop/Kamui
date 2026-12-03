@@ -33,7 +33,8 @@ export type QuoteState =
   | { state: "idle" }
   | { state: "loading" }
   | { state: "ready"; quote: CdekQuoteView }
-  | { state: "error" };
+  /** message — причина от службы доставки (Ozon: «не доставляет на этот номер») */
+  | { state: "error"; message?: string; kind?: string };
 
 interface City {
   code: number;
@@ -55,6 +56,13 @@ interface Geo {
 }
 
 const MAX_VISIBLE = 60;
+
+/** Число-ключ для названия города (у Ozon нет кодов городов) */
+const cityKey = (name: string) => {
+  let h = 7;
+  for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) % 2_000_000_000;
+  return h + 1;
+};
 
 /** Расстояние по прямой, км */
 function distanceKm(a: Geo, b: Geo): number {
@@ -87,6 +95,8 @@ export function periodText(q: CdekQuoteView) {
 
 export function CdekPicker({
   country = "RU",
+  carrier = "cdek",
+  phone = "",
   value,
   quantity,
   product = "chalk",
@@ -99,6 +109,10 @@ export function CdekPicker({
 }: {
   /** Страна доставки: города ищутся только в ней */
   country?: CdekCountryCode;
+  /** Служба доставки: СДЭК (по умолчанию) или пункты выдачи Ozon (только Россия) */
+  carrier?: "cdek" | "ozon";
+  /** Телефон получателя — Ozon считает доставку по номеру */
+  phone?: string;
   value: CdekSelection;
   quantity: number;
   /** Мел или подарочный набор — у набора другая посылка */
@@ -112,6 +126,8 @@ export function CdekPicker({
   onQuote: (q: QuoteState) => void;
 }) {
   const uid = useId();
+  const ozon = carrier === "ozon";
+  const label = ozon ? "Ozon" : "СДЭК";
   const listId = `${uid}-cities`;
 
   /* ── город ── */
@@ -136,8 +152,16 @@ export function CdekPicker({
     cityTimer.current = window.setTimeout(async () => {
       try {
         const params = new URLSearchParams({ q: q.trim() });
-        if (country !== "RU") params.set("country", country);
-        const data = await getJson<{ cities: City[] }>(`/api/delivery/cdek/cities?${params}`);
+        if (country !== "RU" && !ozon) params.set("country", country);
+        const data = ozon
+          ? {
+              // У Ozon нет кодов городов: код — число из названия (только чтобы отличать выбор)
+              cities: (await getJson<{ cities: { name: string; count: number }[] }>(`/api/delivery/ozon/cities?${params}`)).cities.map((c) => ({
+                code: cityKey(c.name),
+                name: c.name,
+              })),
+            }
+          : await getJson<{ cities: City[] }>(`/api/delivery/cdek/cities?${params}`);
         if (req !== cityReq.current) return;
         setCities(data.cities);
         setActive(data.cities.length ? 0 : -1);
@@ -145,7 +169,7 @@ export function CdekPicker({
       } catch {
         if (req !== cityReq.current) return;
         setCities([]);
-        setCityFail("Не удалось загрузить города СДЭК. Попробуйте ещё раз.");
+        setCityFail(`Не удалось загрузить города ${label}. Попробуйте ещё раз.`);
       } finally {
         if (req === cityReq.current) setCityLoading(false);
       }
@@ -224,7 +248,10 @@ export function CdekPicker({
     }
     const ctrl = new AbortController();
     setPointsState("loading");
-    getJson<{ points: Point[] }>(`/api/delivery/cdek/points?cityCode=${value.cityCode}`, { signal: ctrl.signal })
+    getJson<{ points: Point[] }>(
+      ozon ? `/api/delivery/ozon/points?${new URLSearchParams({ city: value.city })}` : `/api/delivery/cdek/points?cityCode=${value.cityCode}`,
+      { signal: ctrl.signal },
+    )
       .then((d) => {
         setPoints(d.points);
         setPointsState("idle");
@@ -267,8 +294,11 @@ export function CdekPicker({
   const onQuoteRef = useRef(onQuote);
   onQuoteRef.current = onQuote;
 
+  /** Ozon считает цену для конкретного пункта и телефона */
+  const phoneDigits = phone.replace(/\D/g, "");
+  const ozonReady = ozon && Boolean(value.pickupPoint) && phoneDigits.length >= 11;
   useEffect(() => {
-    if (!value.cityCode) {
+    if (!value.cityCode || (ozon && !ozonReady)) {
       setQuote({ state: "idle" });
       onQuoteRef.current({ state: "idle" });
       return;
@@ -277,28 +307,42 @@ export function CdekPicker({
     setQuote({ state: "loading" });
     onQuoteRef.current({ state: "loading" });
     const t = window.setTimeout(() => {
-      getJson<{ quote: CdekQuoteView }>("/api/delivery/cdek/calculate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cityCode: value.cityCode, quantity, country, product, tips }),
-        signal: ctrl.signal,
-      })
+      const req = ozon
+        ? fetch("/api/delivery/ozon/calculate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ pointId: value.pickupPoint, phone: phoneDigits, quantity, product, tips }),
+            signal: ctrl.signal,
+          }).then(async (res) => {
+            const d = (await res.json().catch(() => ({}))) as { ok?: boolean; quote?: CdekQuoteView; error?: string; kind?: string };
+            if (!res.ok || !d.ok || !d.quote) throw Object.assign(new Error(d.error || "ошибка Ozon"), { kind: d.kind, shown: Boolean(d.error) });
+            return { quote: d.quote };
+          })
+        : getJson<{ quote: CdekQuoteView }>("/api/delivery/cdek/calculate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ cityCode: value.cityCode, quantity, country, product, tips }),
+            signal: ctrl.signal,
+          });
+      req
         .then((d) => {
           const q: QuoteState = { state: "ready", quote: d.quote };
           setQuote(q);
           onQuoteRef.current(q);
         })
-        .catch(() => {
+        .catch((err: Error & { kind?: string; shown?: boolean }) => {
           if (ctrl.signal.aborted) return;
-          setQuote({ state: "error" });
-          onQuoteRef.current({ state: "error" });
+          const q: QuoteState = { state: "error", ...(err.shown ? { message: err.message, kind: err.kind } : {}) };
+          setQuote(q);
+          onQuoteRef.current(q);
         });
-    }, 200);
+    }, ozon ? 450 : 200);
     return () => {
       window.clearTimeout(t);
       ctrl.abort();
     };
-  }, [value.cityCode, quantity, country, product, tips]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value.cityCode, quantity, country, product, tips, ozon, ozon ? value.pickupPoint : "", ozonReady ? phoneDigits : ""]);
 
   const showSearch = (points?.length ?? 0) > 6;
   const visible = filtered.slice(0, MAX_VISIBLE);
@@ -306,7 +350,7 @@ export function CdekPicker({
   return (
     <div className={styles.box}>
       <p className={styles.head}>
-        <span>Доставка СДЭК</span>
+        <span>Доставка {label}</span>
         <span className={styles.headNote}>
           {country === "RU" ? "до пункта выдачи" : `до пункта выдачи · ${cdekCountry(country).name}`}
         </span>
@@ -331,7 +375,7 @@ export function CdekPicker({
             aria-describedby={cityError ? "city-error" : undefined}
             autoComplete="off"
             maxLength={LIMITS.city}
-            placeholder={`Начните вводить: ${cdekCountry(country).cityExample}`}
+            placeholder={`Начните вводить: ${cdekCountry(ozon ? "RU" : country).cityExample}`}
             value={value.city}
             onChange={(e) => {
               onChange({ city: e.target.value, cityCode: 0, pickupPoint: "" });
@@ -344,7 +388,7 @@ export function CdekPicker({
           {cityLoading && <span className={styles.spinner} aria-hidden="true" />}
           {value.cityCode > 0 && !cityLoading && <span className={styles.okMark} aria-hidden="true" />}
           {cityOpen && (
-            <ul id={listId} role="listbox" className={styles.options} aria-label="Города СДЭК">
+            <ul id={listId} role="listbox" className={styles.options} aria-label={`Города ${label}`}>
               {cities.length === 0 ? (
                 <li className={styles.optionEmpty}>Город не найден — проверьте написание</li>
               ) : (
@@ -399,7 +443,7 @@ export function CdekPicker({
           )}
           {points && points.length === 0 && (
             <p className={styles.muted}>
-              В этом городе нет пунктов выдачи СДЭК. Выберите ближайший город или напишите пожелания в комментарии.
+              В этом городе нет пунктов выдачи {label}. Выберите ближайший город{ozon ? " или доставку СДЭК" : " или напишите пожелания в комментарии"}.
             </p>
           )}
 
@@ -528,8 +572,10 @@ export function CdekPicker({
       {/* Стоимость */}
       {value.cityCode > 0 && (
         <p className={styles.quote} aria-live="polite">
+          {ozon && !value.pickupPoint && "Выберите пункт — посчитаем стоимость доставки."}
+          {ozon && value.pickupPoint && !ozonReady && "Укажите телефон получателя выше — Ozon считает доставку по номеру."}
           {quote.state === "loading" && "Считаем стоимость доставки…"}
-          {quote.state === "error" && "Не удалось рассчитать доставку — уточним стоимость после заявки."}
+          {quote.state === "error" && (quote.message ?? "Не удалось рассчитать доставку — уточним стоимость после заявки.")}
           {quote.state === "ready" && (
             <>
               <span>

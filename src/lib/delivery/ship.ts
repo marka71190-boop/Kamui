@@ -28,6 +28,14 @@ const inFlight = new Map<string, Promise<ShipResult>>();
 /** Создаёт накладную СДЭК по данным заказа (из ЮKassa или из параметров Robokassa) и пишет результат в таблицу */
 export function shipOrder(m: Partial<PaymentShipmentMeta>, opts: ShipOptions = {}): Promise<ShipResult> {
   const key = m.orderId ?? "";
+  // Доставка Ozon — своё отправление
+  if (m.oz) {
+    const running = key ? inFlight.get(key) : undefined;
+    if (running) return running;
+    const p = import("./ship-ozon").then((x) => x.shipOzonOrder(m)).finally(() => inFlight.delete(key));
+    if (key) inFlight.set(key, p);
+    return p;
+  }
   const running = key ? inFlight.get(key) : undefined;
   if (running) return running;
   const p = shipOrderNow(m, opts).finally(() => inFlight.delete(key));

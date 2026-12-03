@@ -13,6 +13,7 @@ import { features } from "@/config/features";
 import { EXTRA_TIP, isWholesale, priceFor, productPrice, SERVICE_FEE, tipsText } from "@/config/products";
 import { PRODUCT } from "@/config/site";
 import { calculateDelivery, findPickupPoint } from "@/lib/delivery/cdek";
+import { OzonRefused, ozonPoint, ozonQuote } from "@/lib/delivery/ozon";
 import { customerDeliveryPrice } from "@/lib/delivery/price";
 import { clientIp, createRateLimiter, json } from "@/lib/http";
 import { buildOrder, cityWithCountry, deliveryLabel } from "@/lib/orders/create";
@@ -41,7 +42,7 @@ function within<T>(p: Promise<T>, ms: number): Promise<T | null> {
 
 type DeliveryResult =
   | { ok: true; delivery: OrderDelivery; cost: number }
-  | { ok: false; error: string; field?: "city" | "pickupPoint" }
+  | { ok: false; error: string; field?: "city" | "pickupPoint" | "phone" }
   | { ok: "unavailable"; delivery: OrderDelivery };
 
 /** Доставка СДЭК до ПВЗ: проверяем пункт и считаем цену на сервере (цене из браузера не доверяем). */
@@ -101,6 +102,34 @@ async function resolveCdekDelivery(input: OrderInput, unitPrice: number, tipPric
   }
 }
 
+/** Доставка Ozon до пункта: пункт — из справочника, цена — у Ozon по телефону получателя (цене из браузера не доверяем) */
+async function resolveOzonDelivery(input: OrderInput, unitPrice: number): Promise<DeliveryResult> {
+  const point = await ozonPoint(input.pickupPoint).catch(() => null);
+  if (!point) return { ok: false, error: "Этот пункт Ozon сейчас недоступен — выберите другой", field: "pickupPoint" };
+  const base = {
+    provider: "ozon" as const,
+    label: "",
+    ozon: { pointId: point.id, methodId: point.methodId, pointAddress: point.address, cityName: point.city },
+  };
+  const label = (price?: number) =>
+    [`Ozon ПВЗ ${point.id}`, point.address, price === undefined ? "стоимость не рассчитана" : price === 0 ? "бесплатно для покупателя" : `${price} ₽`].join(" · ");
+  try {
+    const q = await ozonQuote(point, input.phone, {
+      product: input.product,
+      quantity: input.quantity,
+      tips: input.tips,
+      declared: unitPrice * input.quantity + EXTRA_TIP.price * input.tips,
+    });
+    const price = customerDeliveryPrice(q.cost);
+    return { ok: true, delivery: { ...base, label: label(price), ozon: { ...base.ozon, cost: q.cost, price } }, cost: price };
+  } catch (err) {
+    if (err instanceof OzonRefused) return { ok: false, error: err.reason.text, field: err.reason.kind === "phone" ? "phone" : "pickupPoint" };
+    // Ozon не отвечает — заявку принимаем, менеджер уточнит доставку
+    console.error("[orders] Ozon недоступен:", err);
+    return { ok: "unavailable", delivery: { ...base, label: label() } };
+  }
+}
+
 export async function POST(request: Request) {
   const ip = clientIp(request);
   const limited = rateLimit(ip);
@@ -125,7 +154,10 @@ export async function POST(request: Request) {
     return json({ ok: false, error: input.lang === "en" ? "Could not send the order. Please reload the page and try again." : "Не удалось отправить заказ. Обновите страницу и попробуйте снова." }, 400);
   }
 
-  const useCdek = features.cdek && input.region === "ru";
+  // Пункты выдачи Ozon — по России, если Ozon подключён (иначе — как раньше, СДЭК)
+  if (!features.ozon || input.region !== "ru" || input.deliveryCountry !== "RU") input.carrier = "cdek";
+  const useOzon = input.carrier === "ozon";
+  const useCdek = !useOzon && features.cdek && input.region === "ru";
   const formError = input.lang === "en" ? "Please check the form" : "Проверьте поля формы";
 
   // 1. Поля формы — сразу, без внешних запросов
@@ -147,7 +179,7 @@ export async function POST(request: Request) {
   /** Мел от 10 шт. — по оптовой цене */
   const wholesale = isWholesale(input.product, input.quantity);
   const abroadPricing = useRobokassa ? getAbroadPricing() : Promise.resolve(null);
-  const [stock, cdek, usd, abroad] = await Promise.all([
+  const [stock, cdek, usd, abroad, ozon] = await Promise.all([
     within(getStock(), 2_000),
     // Цена 1 шт. в рублях — для объявленной стоимости (из-за рубежа — $ по курсу ЦБ)
     useCdek
@@ -161,6 +193,7 @@ export async function POST(request: Request) {
       : Promise.resolve(null),
     input.lang === "en" ? getUsdPrice() : Promise.resolve(null),
     abroadPricing,
+    useOzon ? resolveOzonDelivery(input, productPrice(input.product, input.quantity)) : Promise.resolve(null),
   ]);
   if (stock) {
     const errors = validateOrderInput(input, {
@@ -192,8 +225,8 @@ export async function POST(request: Request) {
       }`,
     };
   }
-  if (cdek) {
-    const r = cdek;
+  for (const r of [cdek, ozon]) {
+    if (!r) continue;
     if (r.ok === false) {
       return json({ ok: false, error: r.error, fieldErrors: r.field ? { [r.field]: r.error } : undefined }, 400);
     }

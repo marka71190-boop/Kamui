@@ -33,6 +33,8 @@ import { checkRobokassaInvoice } from "@/lib/payments/robokassa-check";
 import { reconcileYooKassa, type YooKassaReconcile } from "@/lib/payments/yookassa-reconcile";
 import { getSetting } from "@/lib/db/settings";
 import { SITE } from "@/config/site";
+import { OZON_STATUS_RU, overallOzonStatus, ozonPointsByCountry, ozonPostingStatuses, ozonRefreshRunning, refreshOzonPoints } from "@/lib/delivery/ozon";
+import { ozonShipmentOf } from "@/lib/delivery/ship-ozon";
 import { packTips, tipsCount, tipsFromNote, tipsText, unpackTips } from "@/config/products";
 import { notifyTrack } from "@/lib/mail/notify";
 import { robokassaInvoiceFrom, type SheetPaidOrder } from "@/lib/orders/stores/google-sheets";
@@ -83,11 +85,38 @@ async function cdekState(orderId: string): Promise<CdekState> {
   }
 }
 
+/** Заказ с доставкой Ozon: отправление — из базы, статус посылки — у Ozon */
+async function ozonState(orderId: string): Promise<CdekState> {
+  try {
+    const s = await ozonShipmentOf(orderId);
+    if (!s) return { kind: "none" };
+    let status = s.status ?? "";
+    if (s.postingNumbers.length && features.ozon) {
+      const map = await ozonPostingStatuses(s.postingNumbers).catch(() => null);
+      if (map?.size) status = overallOzonStatus([...map.values()]);
+    }
+    // statusCode: «ещё не сдали» — как CREATED у СДЭК (карточка остаётся в «Не отправлены»)
+    const waiting = !status || ["created", "awaiting_approve", "awaiting_packaging"].includes(status);
+    return {
+      kind: "ok",
+      number: s.postingNumbers.join(", ") || s.orderNumber || null,
+      status: OZON_STATUS_RU[status] ?? status,
+      statusCode: waiting ? "CREATED" : status.toUpperCase(),
+    };
+  } catch (err) {
+    return { kind: "error", reason: String((err as Error).message).slice(0, 200) };
+  }
+}
+
 /** Проверяем накладные небольшими пачками, чтобы не упереться в лимиты СДЭК */
 async function statesFor(payments: Item[]): Promise<CdekState[]> {
   const out: CdekState[] = [];
   for (let i = 0; i < payments.length; i += 6) {
-    out.push(...(await Promise.all(payments.slice(i, i + 6).map((p) => cdekState(p.metadata?.orderId ?? "")))));
+    out.push(
+      ...(await Promise.all(
+        payments.slice(i, i + 6).map((p) => (p.metadata?.oz ? ozonState(p.metadata.orderId ?? "") : cdekState(p.metadata?.orderId ?? ""))),
+      )),
+    );
   }
   return out;
 }
@@ -198,7 +227,7 @@ function button(token: string, orderId: string, label: string) {
  * (статус «Создан» / «Принят» — СДЭК ещё не получил посылку на складе).
  */
 function notShipped(p: Item, s: CdekState): boolean {
-  if (!p.metadata?.pvz) return false;
+  if (!p.metadata?.pvz && !p.metadata?.oz) return false;
   if (s.kind === "none" || s.kind === "rejected") return true;
   if (s.kind !== "ok") return false;
   if (s.statusCode) return s.statusCode === "CREATED" || s.statusCode === "ACCEPTED";
@@ -231,7 +260,21 @@ function card(p: Item, s: CdekState, token: string, waiting = false): string {
   const id = m.orderId ?? "";
   let cdek: string;
   let cls: string;
-  if (!m.pvz) {
+  if (m.oz) {
+    // Доставка Ozon
+    if (s.kind === "ok") {
+      cls = "ok";
+      cdek = `✓ Отправление Ozon${s.number ? ` № ${esc(s.number)}` : ""}${s.status ? ` · ${esc(s.status)}` : ""}${
+        s.statusCode === "CREATED" ? " — сдайте посылку в пункт приёма Ozon" : ""
+      }`;
+    } else if (s.kind === "none") {
+      cls = "bad";
+      cdek = `⚠ Отправления Ozon нет${features.ozon ? button(token, id, "Создать отправление Ozon") : " — Ozon отключён на сервере"}`;
+    } else {
+      cls = "warn";
+      cdek = `Не удалось проверить в Ozon: ${esc(s.kind === "error" ? s.reason : "")}`;
+    }
+  } else if (!m.pvz) {
     cls = "warn";
     cdek = "Заказ без пункта выдачи СДЭК — отправку оформляет менеджер";
   } else if (s.kind === "ok") {
@@ -448,6 +491,30 @@ function mailsLine(marks?: string): string {
   return `<p class="mails">Письма: ${items.length ? items.join(" · ") : "ещё не отправлялись"}</p>`;
 }
 
+/** Ozon: сколько пунктов в справочнике по странам, когда обновлялся, кнопка «Обновить» */
+let OZON_LINE = "";
+
+async function loadOzonLine(token: string): Promise<void> {
+  OZON_LINE = "";
+  if (!features.ozon) return;
+  try {
+    const [byCountry, at] = await Promise.all([ozonPointsByCountry(), getSetting("ozon_points_at").catch(() => null)]);
+    const total = byCountry.reduce((s, c) => s + c.n, 0);
+    const list = byCountry.map((c) => `${esc(c.country)} — ${c.n.toLocaleString("ru-RU")}`).join(", ");
+    OZON_LINE = `<p class="mailstate">Ozon: <b>подключён</b>. Пунктов выдачи в справочнике: ${total.toLocaleString("ru-RU")}${list ? ` (${list})` : ""}. ${
+      ozonRefreshRunning() ? "Справочник обновляется прямо сейчас…" : `Обновлён: ${at ? esc(dateOf(at)) : "ещё ни разу"} (сам — раз в сутки).`
+    } Покупателям в форме доступны пункты в России.</p>${
+      ozonRefreshRunning()
+        ? ""
+        : `<form method="post" class="sync"><input type="hidden" name="token" value="${esc(token)}"><input type="hidden" name="action" value="ozonpoints"><button type="submit" class="alt">Обновить пункты Ozon</button></form>`
+    }`;
+  } catch (err) {
+    OZON_LINE = `<p class="msg bad">Ozon: справочник пунктов недоступен — ${esc((err as Error).message)}</p>`;
+  }
+}
+
+const ozonLine = (_token: string) => OZON_LINE;
+
 function mailButton(token: string) {
   return `<form method="post" class="sync"><input type="hidden" name="token" value="${esc(token)}"><input type="hidden" name="action" value="mail"><button type="submit" class="alt">Проверить и отправить письма покупателям</button></form>`;
 }
@@ -641,6 +708,7 @@ article.packed{background:rgba(29,138,78,.12);border-color:var(--ok)}button.link
 async function render(token: string, days: number, message?: { ok: boolean; text: string }, showHidden = false): Promise<Response> {
   SHOW_HIDDEN = showHidden;
   FLAGS = await orderFlags().catch(() => new Map());
+  await loadOzonLine(token);
   const isHidden = (id: string) => FLAGS.get(id)?.hidden === true;
   if (!features.payments || !features.cdek) return page("<h1>Накладные СДЭК</h1><p>ЮKassa или СДЭК не подключены на сервере.</p>");
   let loaded: Loaded;
@@ -720,6 +788,7 @@ ${rec?.keysError ? `<p class="msg bad">${esc(rec.keysError)}</p>` : ""}
 ${note ? `<p class="msg bad">${esc(note)}</p>` : ""}
 <p class="lead"><a href="/sales${base}">Продажи по периодам (с 20-го по 20-е) →</a></p>
 ${dbLine}
+${ozonLine(token)}
 ${mailState()}
 ${findForm(token)}
 ${rkCheckForm(token)}
@@ -789,6 +858,12 @@ async function handlePost(request: Request): Promise<Response> {
     } finally {
       FOUND = "";
     }
+  }
+  if (act === "ozonpoints") {
+    // Несколько минут — запускаем в фоне, страница сразу открывается снова
+    if (!features.ozon) return render(token, days, { ok: false, text: "Ozon не подключён: нужны OZON_CLIENT_ID, OZON_CLIENT_SECRET и база данных." });
+    void refreshOzonPoints().then((r) => console.log(`[ozon] ${r.text}`), (err) => console.error("[ozon] Справочник:", err));
+    return render(token, days, { ok: true, text: "Обновление пунктов Ozon запущено — займёт несколько минут. Обновите страницу позже." });
   }
   if (act === "intlpay") return render(token, days, await sendIntlPay(oid, String(form?.get("items") ?? ""), String(form?.get("ship") ?? "")));
   if (act === "pack" || act === "unpack") {

@@ -14,6 +14,7 @@ import { getRobokassaState } from "@/lib/payments/robokassa";
 import { listPaidSiteOrders } from "@/lib/payments/yookassa";
 import { orderFlags, shipmentFor } from "@/lib/orders/flags";
 import { shipOrder, shipPaidOrder } from "./ship";
+import { ozonShipmentOf } from "./ship-ozon";
 
 const attempts = new Map<string, number>();
 const MAX_ATTEMPTS = 3;
@@ -53,7 +54,7 @@ async function tryShip(orderId: string, make: () => Promise<{ ok: boolean; error
 
 export async function shipMissing(sheetPaid: SheetPaidOrder[] | null): Promise<AutoShipReport> {
   const r: AutoShipReport = { created: [], errors: [] };
-  if (!features.cdek || !features.cdekAutoShipment) return r;
+  if ((!features.cdek && !features.ozon) || !features.cdekAutoShipment) return r;
   const since = Date.now() - retryHours() * 3600 * 1000;
   const known = new Set<string>();
   // скрытые продавцом и с накладной, оформленной вручную, — не трогаем
@@ -65,11 +66,23 @@ export async function shipMissing(sheetPaid: SheetPaidOrder[] | null): Promise<A
     for (const p of paid) {
       const id = p.metadata?.orderId ?? "";
       known.add(id);
-      if (!p.metadata?.pvz || Date.parse(p.captured_at ?? p.created_at) < since) continue;
+      if (Date.parse(p.captured_at ?? p.created_at) < since) continue;
+      if (p.metadata?.oz) {
+        // Ozon: отправления ещё нет в базе — создаём (Ozon не создаст второе: ключ привязан к номеру заказа)
+        if (!features.ozon || skip.has(id) || (await ozonShipmentOf(id).catch(() => null))) continue;
+        const n = attempts.get(id) ?? 0;
+        if (n >= MAX_ATTEMPTS) continue;
+        attempts.set(id, n + 1);
+        const res = await shipPaidOrder(p).catch((err) => ({ ok: false as const, error: (err as Error).message }));
+        if (res.ok) r.created.push(id);
+        else r.errors.push(`${id}: ${res.error}`);
+        continue;
+      }
+      if (!p.metadata?.pvz || !features.cdek) continue;
       await tryShip(id, () => shipPaidOrder(p), r, skip).catch((err) => r.errors.push(`${id}: ${(err as Error).message}`));
     }
   }
-  for (const o of sheetPaid ?? []) {
+  for (const o of features.cdek ? (sheetPaid ?? []) : []) {
     if (known.has(o.id) || !/^СДЭК ПВЗ/.test(o.delivery)) continue;
     if (!dbEnabled() && !robokassaInvoiceFrom(o.payment)) continue;
     if ((Date.parse(o.createdAt) || 0) < since) continue;

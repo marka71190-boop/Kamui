@@ -81,6 +81,9 @@ export interface PaymentShipmentMeta {
   delivery?: string;
   /** Подарочный набор: наклейка JOS (у мела — нет) */
   kit?: string;
+  /** Доставка Ozon: пункт выдачи и способ доставки до него (у СДЭК — нет) */
+  oz?: string;
+  ozm?: string;
   /** Докупленные наклейки JOS: всего, по видам («PM:2,H:1») и почём (₽ за шт.) */
   tips?: string;
   tipKinds?: string;
@@ -113,6 +116,12 @@ export function paymentMetadataFor(order: Order): PaymentShipmentMeta {
     meta.tips = String(order.tips);
     meta.tipKinds = packTips(orderTipKinds(order));
     meta.tipPrice = String(order.tipPrice ?? EXTRA_TIP.price);
+  }
+  const oz = order.delivery.provider === "ozon" ? order.delivery.ozon : undefined;
+  if (oz?.pointId) {
+    meta.oz = oz.pointId;
+    meta.ozm = oz.methodId;
+    meta.delivery = order.delivery.label.slice(0, 500);
   }
   if (order.delivery.provider === "cdek" && c?.pickupPointCode) {
     meta.pvz = c.pickupPointCode;
@@ -215,7 +224,7 @@ function receiptFor(order: Order) {
   }
   if (order.deliveryCost > 0) {
     items.push({
-      description: "Доставка СДЭК до пункта выдачи",
+      description: order.delivery.provider === "ozon" ? "Доставка Ozon до пункта выдачи" : "Доставка СДЭК до пункта выдачи",
       quantity: 1,
       amount: money(order.deliveryCost),
       vat_code: vat,

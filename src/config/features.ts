@@ -80,6 +80,16 @@ export const features = {
     if (this.robokassaTest) return this.cdekCountries.filter((c) => c === "RU" || !this.robokassa);
     return this.cdekCountries;
   },
+  /**
+   * Доставка в пункты выдачи Ozon (на выбор вместе со СДЭК, по России): OZON_CLIENT_ID, OZON_CLIENT_SECRET и база данных.
+   * OZON_ENABLED=false — выключить, не удаляя ключи.
+   */
+  get ozon() {
+    return (
+      process.env.OZON_ENABLED !== "false" &&
+      Boolean(process.env.OZON_CLIENT_ID && process.env.OZON_CLIENT_SECRET && process.env.DATABASE_URL)
+    );
+  },
   /** После оплаты автоматически создавать отправление в СДЭК (по умолчанию — да). */
   get cdekAutoShipment() {
     return process.env.CDEK_AUTO_SHIPMENT !== "false";
@@ -90,6 +100,8 @@ export const features = {
 export interface CheckoutConfig {
   /** Выбор ПВЗ СДЭК и расчёт доставки в форме */
   cdek: boolean;
+  /** Доставка в пункты выдачи Ozon (по России, на выбор со СДЭК) */
+  ozon: boolean;
   /** Онлайн-оплата сразу после оформления (для заказов по России) */
   payments: boolean;
   /** Подключён тестовый магазин: оплата только по секретной ссылке */
@@ -110,6 +122,7 @@ export function checkoutConfig(): CheckoutConfig {
   const payments = features.payments;
   return {
     cdek: features.cdek,
+    ozon: features.ozon,
     payments: payments && !features.paymentsTestShop,
     paymentsTest: payments && features.paymentsTestShop,
     freeDelivery: features.freeDelivery,

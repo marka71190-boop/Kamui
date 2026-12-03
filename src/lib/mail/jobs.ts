@@ -30,6 +30,7 @@ function envNum(v: string | undefined, def: number): number {
 
 /** Сколько дней посылка бесплатно хранится в пункте выдачи (если СДЭК сам не сообщает дату) */
 import { checkLowStock } from "@/lib/warehouse";
+import { refreshOzonPointsIfStale } from "@/lib/delivery/ozon";
 import { tipsCount, tipsFromNote } from "@/config/products";
 
 export const storageDays = () => envNum(process.env.CDEK_STORAGE_DAYS, 7);
@@ -183,6 +184,8 @@ export function startMailJobs(): void {
       .catch((err) => console.error("[mail] Проверка писем не удалась:", (err as Error).message))
       // Склад: письмо продавцу, когда товар в наличии заканчивается
       .then(() => checkLowStock())
+      // Справочник пунктов Ozon — раз в сутки (в фоне, несколько минут)
+      .then(() => void refreshOzonPointsIfStale().catch((err) => console.error("[ozon] Справочник пунктов не обновился:", (err as Error).message)))
       .catch((err) => console.error("[warehouse] Проверка склада не удалась:", (err as Error).message));
   g[TIMER] = setInterval(tick, 30 * 60 * 1000);
   setTimeout(tick, 60 * 1000);

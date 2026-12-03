@@ -61,11 +61,13 @@ export async function applyYooKassaPayment(payment: YooKassaPayment): Promise<{ 
         name: m.name ?? "",
         quantity: Number(m.qty) || 1,
         total: Number(payment.amount.value) || 0,
-        delivery: m.delivery || (m.pvz ? `СДЭК ПВЗ ${m.pvz}` : ""),
+        delivery: m.delivery || (m.pvz ? `СДЭК ПВЗ ${m.pvz}` : m.oz ? `Ozon ПВЗ ${m.oz}` : ""),
         ...(m.kit ? { kit: m.kit } : {}),
       }),
     );
     if (features.cdek && features.cdekAutoShipment && m.pvz) return { ship: await shipPaidOrder(payment) };
+    // Ozon: отправление создаётся сразу после оплаты (CDEK_AUTO_SHIPMENT=false выключает и его)
+    if (features.ozon && features.cdekAutoShipment && m.oz) return { ship: await shipPaidOrder(payment) };
     return {};
   };
   return { followUp };

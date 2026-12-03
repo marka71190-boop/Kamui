@@ -9,6 +9,7 @@ import { tipsFromNote, tipsText } from "@/config/products";
 import { sql } from "@/lib/db/pg";
 import { dbEnabled, ensureSchema } from "@/lib/db/schema";
 import { AT_PICKUP_CODES } from "@/lib/delivery/cdek";
+import { OZON_STATUS_RU, overallOzonStatus, ozonPostingStatuses } from "@/lib/delivery/ozon";
 import { shipmentFor } from "./flags";
 import { ordersOverview } from "./repo";
 import type { Order, OrderStatus } from "./types";
@@ -22,8 +23,10 @@ export interface TrackView {
   step: TrackStep;
   /** Заказ или оплата отменены */
   canceled: boolean;
-  /** Доставка не СДЭК (другая страна) — этапы не показываем, только статус */
+  /** Доставка не СДЭК и не Ozon (другая страна) — этапы не показываем, только статус */
   manual: boolean;
+  /** Служба доставки: от неё зависят ссылка для отслеживания и подписи */
+  carrier: "cdek" | "ozon";
   quantity: number;
   kit: boolean;
   /** Докупленные наклейки JOS: «PM × 2, H × 1» (пусто — нет) */
@@ -91,13 +94,14 @@ export function parseTrackQuery(raw: string): { kind: "id"; id: string } | { kin
 
 function viewFromRow(r: Row): TrackView {
   const d = r.data;
-  const tracking = r.tracking || d.delivery?.cdek?.trackingNumber || r.manual_tracking || undefined;
+  const tracking = r.tracking || d.delivery?.cdek?.trackingNumber || d.delivery?.ozon?.postingNumbers?.join(", ") || r.manual_tracking || undefined;
   return {
     id: r.id,
     createdAt: r.created_at,
     step: stepOf(r.status, Boolean(r.packed_at)),
     canceled: r.status === "cancelled" || r.status === "payment_canceled",
-    manual: d.delivery?.provider !== "cdek",
+    manual: d.delivery?.provider !== "cdek" && d.delivery?.provider !== "ozon",
+    carrier: d.delivery?.provider === "ozon" ? "ozon" : "cdek",
     quantity: Number(d.quantity) || 1,
     tips: tipsText(orderTipKinds(d)),
     kit: d.product === "kit",
@@ -139,7 +143,8 @@ function viewFromSheet(o: Awaited<ReturnType<typeof sheetOrders>>[number]): Trac
     createdAt: o.createdAt,
     step: stepOf(o.status, false),
     canceled: /отмен/i.test(o.status),
-    manual: !/^СДЭК/.test(o.delivery),
+    manual: !/^(СДЭК|Ozon)/.test(o.delivery),
+    carrier: /^Ozon/.test(o.delivery) ? "ozon" : "cdek",
     quantity: o.quantity || 1,
     tips: tipsText(tipsFromNote(o.comment)),
     kit: /^Подарочный набор/.test(o.comment),
@@ -169,7 +174,9 @@ const withTimeout = <T>(p: Promise<T>, ms: number): Promise<T | null> =>
 
 /** Оплаченный заказ: уточняем у СДЭК, где посылка (не дольше нескольких секунд — иначе покажем то, что знаем сами) */
 async function withCdek(view: TrackView): Promise<TrackView> {
-  if (view.canceled || view.manual || view.step === 0 || view.step === 5 || !features.cdek) return view;
+  if (view.canceled || view.manual || view.step === 0 || view.step === 5) return view;
+  if (view.carrier === "ozon") return withOzon(view);
+  if (!features.cdek) return view;
   try {
     const s = await withTimeout(shipmentFor(view.id), 6000);
     if (s) {
@@ -188,13 +195,32 @@ async function withCdek(view: TrackView): Promise<TrackView> {
   return view;
 }
 
+/** Заказ Ozon: статус посылки у Ozon (не дольше нескольких секунд) */
+async function withOzon(view: TrackView): Promise<TrackView> {
+  if (!features.ozon || !view.tracking) return view;
+  try {
+    const numbers = view.tracking.split(/,\s*/).filter(Boolean);
+    const map = await withTimeout(ozonPostingStatuses(numbers), 6000);
+    const st = map ? overallOzonStatus([...map.values()]) : "";
+    if (!st) return view;
+    view.cdekStatus = OZON_STATUS_RU[st] ?? st;
+    if (st === "delivered") view.step = 5;
+    else if (st === "ready_for_pickup") view.step = 4;
+    else if (st === "sent" || st === "delivering") view.step = Math.max(view.step, 3) as TrackStep;
+    else if (st === "canceled" || st === "cancelled") view.canceled = true;
+  } catch (err) {
+    console.error("[track] Ozon:", (err as Error).message);
+  }
+  return view;
+}
+
 /**
  * Поиск без второго подтверждения (только номер или только телефон): адрес пункта выдачи не показываем —
  * только «СДЭК, пункт выдачи». Сумма, состав, этап и трек-номер — видны.
  */
 const publicView = (v: TrackView): TrackView => ({
   ...v,
-  delivery: v.manual ? "" : v.delivery ? "СДЭК, пункт выдачи" : "",
+  delivery: v.manual ? "" : v.delivery ? `${v.carrier === "ozon" ? "Ozon" : "СДЭК"}, пункт выдачи` : "",
 });
 
 /** null — заказа с таким номером (и контактом, если он указан) нет */

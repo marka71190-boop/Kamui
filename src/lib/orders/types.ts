@@ -44,7 +44,7 @@ export interface OrderAddress {
 
 /** Доставка. Для СДЭК заполняются ПВЗ, стоимость и номер отправления. */
 export interface OrderDelivery {
-  provider: "cdek" | "international" | "manual";
+  provider: "cdek" | "ozon" | "international" | "manual";
   /** Человекочитаемое описание для таблицы */
   label: string;
   cdek?: {
@@ -69,6 +69,23 @@ export interface OrderDelivery {
     orderUuid?: string;
     /** Номер отправления (трек-номер) */
     trackingNumber?: string;
+  };
+  /** Доставка в пункт выдачи Ozon */
+  ozon?: {
+    pointId: string;
+    /** Способ доставки до пункта (нужен Ozon при создании отправления) */
+    methodId: string;
+    pointAddress?: string;
+    cityName?: string;
+    /** Стоимость по Ozon вместе со страховкой, ₽ (сколько платит магазин) */
+    cost?: number;
+    /** Сколько платит покупатель, ₽ */
+    price?: number;
+    /** Номер заявки и номера посылок Ozon — после создания отправления */
+    orderNumber?: string;
+    postingNumbers?: string[];
+    /** Последний статус посылки в Ozon */
+    status?: string;
   };
 }
 

@@ -17,6 +17,7 @@ export function Faq({
   kitPrice,
   wholesalePrice,
   abroadWholesale,
+  ozon,
 }: {
   lang?: Lang;
   price: string;
@@ -29,9 +30,18 @@ export function Faq({
   /** Оптовая цена мела от 10 шт., «3 000 ₽», и для заказов из-за рубежа, «$41» */
   wholesalePrice?: string;
   abroadWholesale?: string;
+  /** Подключены пункты выдачи Ozon */
+  ozon?: boolean;
 }) {
   const tx = t(lang).faq;
   const items = tx.items(price, countries, robokassa, abroadPrice, kitPrice, wholesalePrice, abroadWholesale);
+  if (ozon && lang === "ru") {
+    const at = items.findIndex((i) => /Как и когда доставят/.test(i.q));
+    items.splice(at >= 0 ? at + 1 : items.length, 0, {
+      q: "Можно получить заказ в пункте Ozon?",
+      a: "Да, по России. В форме заказа выберите «Ozon», город и пункт выдачи или постамат. Ozon считает доставку по номеру телефона получателя: стоимость появится, когда вы укажете телефон и выберете пункт.",
+    });
+  }
   return (
     <section id="faq" className={`section ${styles.faq}`} aria-labelledby="faq-title">
       <div className={`container ${styles.grid}`}>
